@@ -28,9 +28,27 @@ until $(curl --output /dev/null --silent --head --fail ${RDF4JSERVER}); do
     sleep 5
 done
 
-echo "connect "${RDF4JSERVER}|cat - ${OBASKSETUP} > /tmp/out && mv /tmp/out ${OBASKSETUP}
-cat ${OBASKSETUP}
-cat ${OBASKSETUP} | sh ${RDF4J}/bin/console.sh
+# Build the console script in a temp file so the mounted config is not modified
+# (it used to gain an extra "connect" line on every run).
+SETUP_SCRIPT=$(mktemp)
+echo "connect ${RDF4JSERVER}" > ${SETUP_SCRIPT}
+if [ -n "${TS_SYNC_DELAY}" ]; then
+  # Override the memory store's sync delay. The answers after "create memory." are:
+  # id, title, query iteration cache size, persist, sync delay, evaluation strategy.
+  # 0 writes the whole store to disk after every POST; -1 syncs only on shutdown,
+  # which is safe when the repository is dropped and rebuilt on every run.
+  echo "Setting memory store sync delay to ${TS_SYNC_DELAY}"
+  awk -v delay="${TS_SYNC_DELAY}" '
+    /^create memory\.?$/ { n = 1; print; next }
+    n > 0 { n++; if (n == 6) { n = 0; if ($0 ~ /^-?[0-9]+$/) { print delay; replaced = 1; next } } }
+    { print }
+    END { if (!replaced) print "WARNING: TS_SYNC_DELAY is set but no sync delay answer was found after create memory." > "/dev/stderr" }
+  ' ${OBASKSETUP} >> ${SETUP_SCRIPT}
+else
+  cat ${OBASKSETUP} >> ${SETUP_SCRIPT}
+fi
+cat ${SETUP_SCRIPT}
+sh ${RDF4J}/bin/console.sh < ${SETUP_SCRIPT}
 
 ls -lh $DATA
 
@@ -52,7 +70,7 @@ for i in *.ttl.gz; do
     curl -v --retry 5 --retry-delay 10 -X POST -H "Content-type: text/turtle" --data-binary @$i ${RDF4JSERVER}/repositories/${REPO_NAME}/statements?context=${URI} || exit 1
     echo "OBASKTIME:"
     date
-    sleep 5
+    sleep ${TS_POST_SLEEP:-5}
 done
 
 
